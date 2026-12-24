@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { supabase } from '../lib/supabase';
 import { Search, Loader2, Pill } from 'lucide-react';
 
-export const Autocomplete = ({ onSelect, defaultValue = '' }) => {
+export const Autocomplete = ({ onSelect, defaultValue = '', compact = false }) => {
   const [input, setInput] = useState(defaultValue);
   const [suggestions, setSuggestions] = useState([]);
   const [loading, setLoading] = useState(false);
@@ -10,6 +10,8 @@ export const Autocomplete = ({ onSelect, defaultValue = '' }) => {
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const dropdownRef = useRef(null);
   const abortControllerRef = useRef(null);
+  // Only suggest after the person types, not for a value filled in from the URL.
+  const touchedRef = useRef(false);
 
   // Close dropdown on click outside
   useEffect(() => {
@@ -25,7 +27,7 @@ export const Autocomplete = ({ onSelect, defaultValue = '' }) => {
   // Fetch suggestions with debounce
   useEffect(() => {
     const fetchSuggestions = async () => {
-      if (input.trim().length < 2) {
+      if (!touchedRef.current || input.trim().length < 2) {
         setSuggestions([]);
         setIsOpen(false);
         return;
@@ -96,13 +98,15 @@ export const Autocomplete = ({ onSelect, defaultValue = '' }) => {
         <input 
           type="text"
           placeholder="Search by Brand or Generic name..."
-          className="w-full p-6 pl-14 text-lg border-none focus:ring-2 focus:ring-blue-500 outline-none transition-all"
+          aria-label="Search medicines by brand or generic name"
+          enterKeyHint="search"
+          className={`w-full ${compact ? 'p-4 pl-12 text-base' : 'p-5 sm:p-6 pl-14 text-lg'} pr-28 sm:pr-32 border-none focus:ring-2 focus:ring-blue-500 outline-none transition-all`}
           value={input}
-          onChange={(e) => setInput(e.target.value)}
+          onChange={(e) => { touchedRef.current = true; setInput(e.target.value); }}
           onKeyDown={handleKeyDown}
           onFocus={() => input.length >= 2 && setIsOpen(true)}
         />
-        <div className="absolute left-5 top-1/2 -translate-y-1/2 text-slate-400">
+        <div className={`absolute ${compact ? "left-4" : "left-5"} top-1/2 -translate-y-1/2 text-slate-400`}>
           {loading ? (
             <Loader2 className="w-6 h-6 animate-spin text-blue-500" />
           ) : (
@@ -110,8 +114,8 @@ export const Autocomplete = ({ onSelect, defaultValue = '' }) => {
           )}
         </div>
         <button 
-          onClick={() => onSelect?.(input)}
-          className="absolute right-3 top-1/2 -translate-y-1/2 bg-blue-600 text-white px-6 py-2 rounded-xl font-medium hover:bg-blue-700 transition shadow-lg shadow-blue-200"
+          onClick={() => { setIsOpen(false); onSelect?.(input); }}
+          className="absolute right-3 top-1/2 -translate-y-1/2 bg-blue-600 text-white px-4 sm:px-6 py-2 rounded-xl font-medium hover:bg-blue-700 transition shadow-lg shadow-blue-200"
         >
           Search
         </button>
@@ -119,7 +123,7 @@ export const Autocomplete = ({ onSelect, defaultValue = '' }) => {
 
       {isOpen && !loading && input.length >= 2 && suggestions.length === 0 && (
         <div className="absolute w-full mt-2 bg-white rounded-2xl shadow-2xl border border-slate-100 p-8 text-center z-50 animate-in fade-in slide-in-from-top-2 duration-200">
-          <p className="text-slate-500 font-medium">No medicines found matching "{input}"</p>
+          <p className="text-slate-500 font-medium">No quick matches for "{input}". Press Search to look anyway.</p>
         </div>
       )}
 

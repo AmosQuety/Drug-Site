@@ -1,12 +1,15 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabase';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Pill, Activity, Search, Eye, EyeOff, AlertTriangle } from 'lucide-react';
-import { useAuth } from '../components/context/AuthContext';
+import { useAuth } from '../components/context/authContextValue';
 import { toast } from 'react-hot-toast';
+import { claimRole } from '../lib/api';
+import { errorMessage } from '../lib/format';
 
 export const Login = () => {
-  const [isSignUp, setIsSignUp] = useState(false);
+  const [searchParams] = useSearchParams();
+  const [isSignUp, setIsSignUp] = useState(searchParams.get('signup') === 'true');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -24,10 +27,21 @@ export const Login = () => {
   const { user, role } = useAuth();
 
   useEffect(() => {
-    if (user && role === 'supplier') {
-      navigate('/dashboard');
-    }
+    if (!user || !role) return;
+    if (role === 'admin') navigate('/admin');
+    else if (role === 'supplier') navigate('/dashboard');
+    else navigate('/');
   }, [user, role, navigate]);
+
+  const chooseBuyer = async () => {
+    try {
+      await claimRole('buyer');
+      toast.success('Account set as Buyer');
+      window.location.href = '/';
+    } catch (err) {
+      toast.error(errorMessage(err, 'Could not set up your account. Please try again.'));
+    }
+  };
 
   // Only show role selection popup if user has no role yet
   if (user && !role && !isSignUp) {
@@ -49,12 +63,7 @@ export const Login = () => {
           <div className="space-y-4">
             {!hasRole && (
               <button 
-                onClick={() => {
-                  supabase.auth.updateUser({ data: { role: 'buyer', status: 'approved' } }).then(() => {
-                    toast.success('Account set as Buyer');
-                    window.location.href = '/';
-                  });
-                }}
+                onClick={chooseBuyer}
                 className="w-full bg-slate-800 text-white p-4 rounded-2xl font-bold hover:bg-slate-900 transition"
               >
                 I am a Buyer
@@ -92,30 +101,22 @@ export const Login = () => {
 
     try {
       if (isSignUp) {
-        const metadata = {
-          role: selectedRole,
-          ...(selectedRole === 'supplier' ? {
-            business_name: businessName,
-            city: city,
-            license_number: licenseNumber,
-            phone_number: phoneNumber,
-            status: 'pending'
-          } : {
-            professional_reg_no: regNumber,
-            cadre: cadre,
-            status: 'approved' // Buyers don't need manual approval for now
-          })
-        };
+        // user_metadata only records what the person asked for. The server
+        // sets the trusted role (and "pending" for suppliers) in app_metadata.
+        const profile = selectedRole === 'supplier'
+          ? { business_name: businessName, city, license_number: licenseNumber, phone_number: phoneNumber }
+          : { professional_reg_no: regNumber, cadre };
+        const metadata = { role: selectedRole, ...profile };
 
         if (user) {
           const { error } = await supabase.auth.updateUser({ data: metadata });
           if (error) throw error;
-          toast.success('Profile updated successfully!');
-          if (selectedRole === 'supplier') {
-            setIsSignUp(false);
-          } else {
-            navigate('/');
-          }
+          await claimRole(selectedRole, selectedRole === 'supplier' ? profile : {});
+          toast.success(selectedRole === 'supplier'
+            ? 'Profile saved. An admin will review your business before your listings go live.'
+            : 'Profile saved!');
+          window.location.href = selectedRole === 'supplier' ? '/dashboard' : '/';
+          return;
         } else {
           const { error } = await supabase.auth.signUp({
             email,
@@ -139,10 +140,10 @@ export const Login = () => {
         context: isSignUp ? 'SignUp' : 'SignIn'
       });
       
-      let friendlyMessage = error.message;
-      if (error.message.includes("Invalid login credentials")) {
+      let friendlyMessage = errorMessage(error, error.message || 'Something went wrong. Please try again.');
+      if (friendlyMessage.includes("Invalid login credentials")) {
         friendlyMessage = "Incorrect email or password. Please try again.";
-      } else if (error.message.includes("Email not confirmed")) {
+      } else if (friendlyMessage.includes("Email not confirmed")) {
         friendlyMessage = "Please verify your email address before logging in.";
       }
       
@@ -163,9 +164,6 @@ export const Login = () => {
             access_type: 'offline',
             prompt: 'consent',
           },
-          data: {
-            role: selectedRole // Pass the selected role during social signup
-          }
         }
       });
       if (error) throw error;
@@ -273,22 +271,17 @@ export const Login = () => {
           )}
           
           <input 
-            type="email" placeholder="Email Address" required
+            type="email" placeholder="Email Address" required autoComplete="email"
             className="w-full p-4 border rounded-2xl outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 transition"
             onChange={(e) => setEmail(e.target.value)}
           />
-          {!isSignUp && (
-            <input 
-              type="text" 
-              placeholder={selectedRole === 'buyer' ? "Professional Registration No" : "Business License Number"}
-              className="w-full p-4 border rounded-2xl outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 transition"
-            />
-          )}
           <div className="relative">
             <input 
               type={showPassword ? "text" : "password"} 
               placeholder="Password" 
               required
+              minLength={isSignUp ? 8 : undefined}
+              autoComplete={isSignUp ? 'new-password' : 'current-password'}
               className="w-full p-4 border rounded-2xl outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 transition pr-12"
               onChange={(e) => setPassword(e.target.value)}
             />

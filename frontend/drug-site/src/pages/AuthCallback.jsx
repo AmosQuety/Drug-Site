@@ -1,48 +1,32 @@
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { supabase } from '../lib/supabase';
 import { Activity } from 'lucide-react';
 import { toast } from 'react-hot-toast';
+import { useAuth } from '../components/context/authContextValue';
 
+// Landing page after Google sign-in. The auth provider has already read the
+// session (and finished account setup if needed) before this renders.
 export const AuthCallback = () => {
   const navigate = useNavigate();
+  const { user, role } = useAuth();
 
   useEffect(() => {
-    const handleCallback = async () => {
-      // Supabase handles the session exchange automatically in the background
-      // but we want to ensure the user is directed to the right place and show loading
-      const { data: { session }, error } = await supabase.auth.getSession();
-      
-      if (error) {
-        toast.error("Authentication failed: " + error.message);
-        navigate('/login');
-        return;
-      }
-
-      if (session) {
-        toast.success("Welcome back!");
-        const role = session.user.user_metadata?.role;
-        
-        if (!role) {
-          // New user (Google/Social) with no role selected yet
-          navigate('/login');
-        } else if (role === 'supplier') {
-          navigate('/dashboard');
-        } else {
-          navigate('/');
-        }
-      } else {
-        // Fallback for unexpected states
-        navigate('/login');
-      }
-    };
-
-    handleCallback();
-  }, [navigate]);
+    if (!user) {
+      // supabase-js may still be exchanging the code from the URL.
+      const t = setTimeout(() => navigate('/login'), 4000);
+      return () => clearTimeout(t);
+    }
+    toast.success('Welcome back!');
+    if (!role) navigate('/login'); // new Google user: pick buyer or supplier
+    else if (role === 'admin') navigate('/admin');
+    else if (role === 'supplier') navigate('/dashboard');
+    else navigate('/');
+    return undefined;
+  }, [user, role, navigate]);
 
   return (
     <div className="min-h-screen flex flex-col items-center justify-center bg-slate-50">
-      <div className="bg-white p-12 rounded-[40px] shadow-xl flex flex-col items-center gap-6 border border-slate-100 animate-in fade-in zoom-in duration-300">
+      <div className="bg-white p-12 rounded-[40px] shadow-xl flex flex-col items-center gap-6 border border-slate-100">
         <div className="bg-blue-50 p-6 rounded-full">
           <Activity className="w-12 h-12 text-blue-600 animate-spin" />
         </div>

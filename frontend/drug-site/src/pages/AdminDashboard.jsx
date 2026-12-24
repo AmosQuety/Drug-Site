@@ -1,6 +1,5 @@
 import { useEffect, useState } from 'react';
 import axios from '../lib/axios';
-import { useAuth } from '../components/context/AuthContext';
 import { CheckCircle, ShieldAlert, LogOut, Search, UserCheck, Clock, Mail, MapPin, Users, Package, TrendingUp, Download, Edit, Eye, X, XCircle, Filter } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { toast, Toaster } from 'react-hot-toast';
@@ -9,7 +8,6 @@ import { API_URL } from '../config';
 
 export const AdminDashboard = () => {
   const [suppliers, setSuppliers] = useState([]);
-  const [filteredSuppliers, setFilteredSuppliers] = useState([]);
   const [analytics, setAnalytics] = useState(null);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
@@ -22,7 +20,6 @@ export const AdminDashboard = () => {
   const [selectedIds, setSelectedIds] = useState([]);
   const [currentView, setCurrentView] = useState('suppliers'); // 'suppliers' or 'buyers'
   const [buyers, setBuyers] = useState([]);
-  const { user } = useAuth();
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -30,9 +27,6 @@ export const AdminDashboard = () => {
     fetchSuppliers();
   }, []);
 
-  useEffect(() => {
-    filterSuppliers();
-  }, [searchQuery, statusFilter, suppliers]);
 
   const fetchAnalytics = async () => {
     try {
@@ -53,7 +47,7 @@ export const AdminDashboard = () => {
         headers: { Authorization: `Bearer ${session?.access_token}` }
       });
       setSuppliers(response.data || []);
-    } catch (err) {
+    } catch {
       toast.error("Failed to fetch suppliers");
     } finally {
       setLoading(false);
@@ -67,28 +61,21 @@ export const AdminDashboard = () => {
         headers: { Authorization: `Bearer ${session?.access_token}` }
       });
       setBuyers(response.data || []);
-    } catch (err) {
+    } catch {
       toast.error("Failed to fetch buyers");
     }
   };
 
-  const filterSuppliers = () => {
-    let filtered = suppliers;
-
-    if (searchQuery) {
-      filtered = filtered.filter(s => 
-        s.user_metadata?.business_name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        s.email?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-        s.user_metadata?.city?.toLowerCase().includes(searchQuery.toLowerCase())
-      );
-    }
-
-    if (statusFilter !== 'all') {
-      filtered = filtered.filter(s => s.user_metadata?.status === statusFilter);
-    }
-
-    setFilteredSuppliers(filtered);
-  };
+  // Status and role are in app_metadata (set by the server), profile details in user_metadata.
+  const statusOf = (u) => u.app_metadata?.status || 'pending';
+  const q = searchQuery.toLowerCase();
+  const filteredSuppliers = suppliers.filter((s) =>
+    (!q ||
+      s.user_metadata?.business_name?.toLowerCase().includes(q) ||
+      s.email?.toLowerCase().includes(q) ||
+      s.user_metadata?.city?.toLowerCase().includes(q)) &&
+    (statusFilter === 'all' || statusOf(s) === statusFilter)
+  );
 
   const approveSupplier = async (id) => {
     try {
@@ -99,7 +86,7 @@ export const AdminDashboard = () => {
       toast.success("Supplier approved!");
       fetchSuppliers();
       fetchAnalytics();
-    } catch (err) {
+    } catch {
       toast.error("Approval failed");
     }
   };
@@ -113,7 +100,7 @@ export const AdminDashboard = () => {
       toast.success("Supplier rejected");
       fetchSuppliers();
       fetchAnalytics();
-    } catch (err) {
+    } catch {
       toast.error("Rejection failed");
     }
   };
@@ -127,7 +114,7 @@ export const AdminDashboard = () => {
       setInventory(response.data || []);
       setSelectedSupplier(supplier);
       setShowInventoryModal(true);
-    } catch (err) {
+    } catch {
       toast.error("Failed to load inventory");
     }
   };
@@ -138,7 +125,7 @@ export const AdminDashboard = () => {
       business_name: supplier.user_metadata?.business_name || '',
       license_number: supplier.user_metadata?.license_number || '',
       city: supplier.user_metadata?.city || '',
-      contact_method: supplier.user_metadata?.contact_method || ''
+      contact_method: supplier.user_metadata?.phone_number || supplier.user_metadata?.contact_method || ''
     });
     setShowEditModal(true);
   };
@@ -152,7 +139,7 @@ export const AdminDashboard = () => {
       toast.success("Supplier updated!");
       setShowEditModal(false);
       fetchSuppliers();
-    } catch (err) {
+    } catch {
       toast.error("Update failed");
     }
   };
@@ -169,7 +156,7 @@ export const AdminDashboard = () => {
       setSelectedIds([]);
       fetchSuppliers();
       fetchAnalytics();
-    } catch (err) {
+    } catch {
       toast.error("Bulk approval failed");
     }
   };
@@ -186,7 +173,7 @@ export const AdminDashboard = () => {
       setSelectedIds([]);
       fetchSuppliers();
       fetchAnalytics();
-    } catch (err) {
+    } catch {
       toast.error("Bulk rejection failed");
     }
   };
@@ -207,7 +194,7 @@ export const AdminDashboard = () => {
       link.click();
       link.remove();
       toast.success("CSV downloaded!");
-    } catch (err) {
+    } catch {
       toast.error("Export failed");
     }
   };
@@ -432,11 +419,11 @@ export const AdminDashboard = () => {
                           </span>
                         </td>
                         <td className="px-6 py-4">
-                          {supplier.user_metadata?.status === 'approved' ? (
+                          {statusOf(supplier) === 'approved' ? (
                             <span className="inline-flex items-center gap-1.5 bg-green-50 text-green-600 px-3 py-1.5 rounded-full text-xs font-bold uppercase">
                               <UserCheck className="w-3.5 h-3.5" /> Verified
                             </span>
-                          ) : supplier.user_metadata?.status === 'rejected' ? (
+                          ) : statusOf(supplier) === 'rejected' ? (
                             <span className="inline-flex items-center gap-1.5 bg-red-50 text-red-600 px-3 py-1.5 rounded-full text-xs font-bold uppercase">
                               <XCircle className="w-3.5 h-3.5" /> Rejected
                             </span>
@@ -448,7 +435,7 @@ export const AdminDashboard = () => {
                         </td>
                         <td className="px-6 py-4">
                           <div className="flex items-center gap-2">
-                            {supplier.user_metadata?.status !== 'approved' && (
+                            {statusOf(supplier) !== 'approved' && (
                               <button
                                 onClick={() => approveSupplier(supplier.id)}
                                 className="p-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition"
@@ -457,7 +444,7 @@ export const AdminDashboard = () => {
                                 <CheckCircle className="w-4 h-4" />
                               </button>
                             )}
-                            {supplier.user_metadata?.status !== 'rejected' && (
+                            {statusOf(supplier) !== 'rejected' && (
                               <button
                                 onClick={() => rejectSupplier(supplier.id)}
                                 className="p-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition"
@@ -504,9 +491,9 @@ export const AdminDashboard = () => {
                         <div className="text-sm text-slate-500">{supplier.email}</div>
                         <div className="text-sm text-slate-500">{supplier.user_metadata?.city || 'N/A'}</div>
                         <div className="mt-2">
-                          {supplier.user_metadata?.status === 'approved' ? (
+                          {statusOf(supplier) === 'approved' ? (
                             <span className="bg-green-50 text-green-600 px-2 py-1 rounded-full text-xs font-bold">Verified</span>
-                          ) : supplier.user_metadata?.status === 'rejected' ? (
+                          ) : statusOf(supplier) === 'rejected' ? (
                             <span className="bg-red-50 text-red-600 px-2 py-1 rounded-full text-xs font-bold">Rejected</span>
                           ) : (
                             <span className="bg-amber-50 text-amber-600 px-2 py-1 rounded-full text-xs font-bold">Pending</span>
@@ -515,12 +502,12 @@ export const AdminDashboard = () => {
                       </div>
                     </div>
                     <div className="flex gap-2">
-                      {supplier.user_metadata?.status !== 'approved' && (
+                      {statusOf(supplier) !== 'approved' && (
                         <button onClick={() => approveSupplier(supplier.id)} className="flex-1 bg-blue-600 text-white py-2 rounded-xl font-bold text-sm">
                           Approve
                         </button>
                       )}
-                      {supplier.user_metadata?.status !== 'rejected' && (
+                      {statusOf(supplier) !== 'rejected' && (
                         <button onClick={() => rejectSupplier(supplier.id)} className="flex-1 bg-red-600 text-white py-2 rounded-xl font-bold text-sm">
                           Reject
                         </button>

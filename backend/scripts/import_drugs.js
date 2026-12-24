@@ -1,26 +1,30 @@
+// Bulk-import a wholesaler's medicine list from a CSV file.
+// Usage: node scripts/import_drugs.js <csv_file_path> <supplier_user_id>
+// Columns (see import_template.csv):
+//   BRAND, GENERIC, DOSAGE_FORM, STRENGTH, MANUFACTURER, BATCH, PRICE, EXPIRY
+// Business name, city and phone come from the supplier's profile.
+// Rows with a missing name or an expired or invalid date are skipped and listed.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import dotenv from 'dotenv';
+import { createClient } from '@supabase/supabase-js';
+import { validateDrugInput } from '../src/validation.js';
 
-const fs = require('fs');
-const path = require('path');
-const { createClient } = require('@supabase/supabase-js');
-const dotenv = require('dotenv');
+const here = path.dirname(fileURLToPath(import.meta.url));
+dotenv.config({ path: path.join(here, '../.env') });
 
-// Load environment variables from backend/.env
-dotenv.config({ path: path.join(__dirname, '../.env') });
-
-const supabase = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY
-);
-
-// Function to parse CSV line manually (handles quoted fields)
-function parseCSVLine(line) {
+// Parse one CSV line, handling quoted fields and "" inside quotes.
+export function parseCSVLine(line) {
   const result = [];
   let current = '';
   let inQuotes = false;
-  
-  for (let i = 0; i < line.length; i++) {
+  for (let i = 0; i < line.length; i += 1) {
     const char = line[i];
-    if (char === '"') {
+    if (char === '"' && inQuotes && line[i + 1] === '"') {
+      current += '"';
+      i += 1;
+    } else if (char === '"') {
       inQuotes = !inQuotes;
     } else if (char === ',' && !inQuotes) {
       result.push(current.trim());
@@ -33,78 +37,66 @@ function parseCSVLine(line) {
   return result;
 }
 
-const importDrugs = async (filePath, wholesalerName, userId) => {
-  console.log(`Starting import for ${wholesalerName}...`);
-
-  try {
-    const fileContent = fs.readFileSync(filePath, 'utf-8');
-    const lines = fileContent.split('\n').filter(line => line.trim() !== '');
-
-    // Skip header
-    const dataLines = lines.slice(1);
-    
-    // Process in batches
-    const batchSize = 50;
-    let successCount = 0;
-    let failCount = 0;
-
-    for (let i = 0; i < dataLines.length; i += batchSize) {
-      const batch = dataLines.slice(i, i + batchSize);
-      
-      const records = batch.map(line => {
-        // Simple CSV parsing assuming Columns: 
-        // BRAND, GENERIC, DOSAGE_FORM, STRENGTH, MANUFACTURER, BATCH, PRICE, EXPIRY
-        // Note: Order must match your CSV template!
-        const cols = parseCSVLine(line);
-        if (cols.length < 2) return null; // Skip invalid lines
-
-        const [brand, generic, dosage, strength, manufacturer, batchNum, priceRaw, expiry] = cols;
-
-        // Clean price (remove commas, currency symbols)
-        const price = priceRaw ? parseFloat(priceRaw.replace(/[^0-9.]/g, '')) : null;
-
-        return {
-          brand_name: brand,
-          generic_name: generic,
-          dosage_form: dosage || 'Tablet',
-          strength: strength || 'N/A',
-          manufacturer: manufacturer || 'N/A',
-          batch_number: batchNum || null,
-          price: price, // NEW FIELD
-          expiry_date: expiry || null,
-          wholesaler_name: wholesalerName,
-          city: 'Imported City', // Default needed
-          contact_method: 'Imported Contact', // Default needed
-          user_id: userId, // VERY IMPORTANT: If null, RLS might hide it from suppliers
-          availability: 'In stock'
-        };
-      }).filter(r => r !== null);
-
-      if (records.length > 0) {
-        const { error } = await supabase.from('Drugs').insert(records);
-        if (error) {
-            console.error('Batch insert error:', error.message);
-            failCount += records.length;
-        } else {
-            successCount += records.length;
-        }
-      }
-    }
-
-    console.log(`Import complete for ${wholesalerName}. Success: ${successCount}, Failed: ${failCount}`);
-
-  } catch (err) {
-    console.error('Import failed:', err.message);
-  }
-};
-
-// --- RUNNER ---
-// Usage: node import_drugs.js <file_path> <wholesaler_name> <user_id>
-const args = process.argv.slice(2);
-if (args.length < 3) {
-  console.log('Usage: node import_drugs.js <csv_file_path> <wholesaler_name> <user_id>');
-  console.log('Example: node import_drugs.js ./data/widespectrum.csv "WideSpectrum" "user-uuid-here"');
-  process.exit(1);
+export function rowToListing(cols) {
+  const [brand, generic, dosage, strength, manufacturer, batchNum, priceRaw, expiry] = cols;
+  return {
+    brand_name: brand,
+    generic_name: generic,
+    dosage_form: dosage || 'Tablet',
+    strength: strength || 'N/A',
+    manufacturer: manufacturer || null,
+    batch_number: batchNum || null,
+    price: priceRaw ? priceRaw.replace(/[^0-9.]/g, '') : null,
+    expiry_date: expiry,
+    availability: 'In stock',
+  };
 }
 
-importDrugs(args[0], args[1], args[2]);
+async function importDrugs(filePath, userId) {
+  const supabase = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+
+  const { data: userData, error: userError } = await supabase.auth.admin.getUserById(userId);
+  if (userError || !userData?.user) throw new Error(`No user with id ${userId}`);
+  const supplier = userData.user;
+  if (supplier.app_metadata?.role !== 'supplier') throw new Error('That user is not a supplier');
+  const meta = supplier.user_metadata || {};
+  const profile = {
+    wholesaler_name: meta.business_name || 'Unnamed supplier',
+    city: meta.city || 'Not set',
+    contact_method: meta.phone_number || 'Not set',
+    user_id: supplier.id,
+    hidden: supplier.app_metadata?.status !== 'approved',
+  };
+
+  const lines = fs.readFileSync(filePath, 'utf-8').split(/\r?\n/).filter((l) => l.trim() !== '');
+  const records = [];
+  const skipped = [];
+  lines.slice(1).forEach((line, i) => {
+    const check = validateDrugInput(rowToListing(parseCSVLine(line)));
+    if (check.ok) records.push({ ...check.value, ...profile });
+    else skipped.push(`line ${i + 2}: ${check.errors.join('; ')}`);
+  });
+
+  console.log(`Importing ${records.length} rows for ${profile.wholesaler_name}...`);
+  let ok = 0;
+  for (let i = 0; i < records.length; i += 50) {
+    const batch = records.slice(i, i + 50);
+    const { error } = await supabase.from('Drugs').insert(batch);
+    if (error) console.error(`Rows ${i + 1}-${i + batch.length} failed: ${error.message}`);
+    else ok += batch.length;
+  }
+  console.log(`Imported ${ok} of ${records.length}. Skipped ${skipped.length}.`);
+  skipped.forEach((s) => console.log(`  skipped ${s}`));
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  const [file, userId] = process.argv.slice(2);
+  if (!file || !userId) {
+    console.log('Usage: node scripts/import_drugs.js <csv_file_path> <supplier_user_id>');
+    process.exit(1);
+  }
+  importDrugs(file, userId).catch((err) => {
+    console.error('Import failed:', err.message);
+    process.exit(1);
+  });
+}

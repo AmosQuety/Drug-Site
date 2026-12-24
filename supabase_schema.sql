@@ -1,5 +1,7 @@
 -- ==========================================
 -- MedicineSearch.app Unified Schema (MVP)
+-- After this file, run buyer_features.sql, then every file in
+-- supabase/migrations/ in date order.
 -- Includes: Drugs table, Safety Fields, and Fuzzy Search
 -- ==========================================
 
@@ -7,19 +9,7 @@
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
--- 2. Repair/Update Unified Drugs Table
--- This ensures 'id' and 'user_id' exist even on old tables.
-ALTER TABLE public."Drugs" ADD COLUMN IF NOT EXISTS id UUID DEFAULT uuid_generate_v4();
-ALTER TABLE public."Drugs" ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE;
-ALTER TABLE public."Drugs" ALTER COLUMN expiry_date TYPE DATE USING (
-  CASE 
-    WHEN expiry_date::TEXT IS NULL OR TRIM(expiry_date::TEXT) = '' OR expiry_date::TEXT = 'N/A' THEN NULL
-    WHEN expiry_date::TEXT ~ '^\d{4}-\d{2}-\d{2}$' THEN expiry_date::DATE
-    ELSE NULL 
-  END
-);
-
--- CREATE TABLE block (for new projects)
+-- 2. Create the Drugs table (new projects)
 CREATE TABLE IF NOT EXISTS public."Drugs" (
     id UUID DEFAULT uuid_generate_v4() PRIMARY KEY,
     user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -41,6 +31,18 @@ CREATE TABLE IF NOT EXISTS public."Drugs" (
     fts_search_vector TSVECTOR GENERATED ALWAYS AS (
         to_tsvector('english', coalesce(brand_name, '') || ' ' || coalesce(generic_name, '') || ' ' || coalesce(manufacturer, ''))
     ) STORED
+);
+
+-- 2b. Repair/Update an older Drugs table
+-- This ensures 'id' and 'user_id' exist even on old tables.
+ALTER TABLE public."Drugs" ADD COLUMN IF NOT EXISTS id UUID DEFAULT uuid_generate_v4();
+ALTER TABLE public."Drugs" ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE;
+ALTER TABLE public."Drugs" ALTER COLUMN expiry_date TYPE DATE USING (
+  CASE 
+    WHEN expiry_date::TEXT IS NULL OR TRIM(expiry_date::TEXT) = '' OR expiry_date::TEXT = 'N/A' THEN NULL
+    WHEN expiry_date::TEXT ~ '^\d{4}-\d{2}-\d{2}$' THEN expiry_date::DATE
+    ELSE NULL 
+  END
 );
 
 -- 3. Indexes

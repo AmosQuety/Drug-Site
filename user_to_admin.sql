@@ -1,8 +1,10 @@
--- Promote user to Admin role
+-- Promote a user to Admin. The role lives in app_metadata, which users
+-- can't edit themselves (user_metadata is editable from the browser).
+-- The user must sign out and in again to pick up the new role.
 UPDATE auth.users
-SET raw_user_meta_data = 
-  COALESCE(raw_user_meta_data, '{}'::jsonb) || '{"role": "admin"}'::jsonb
-WHERE id = '';
+SET raw_app_meta_data =
+  COALESCE(raw_app_meta_data, '{}'::jsonb) || '{"role": "admin", "status": "approved"}'::jsonb
+WHERE email = 'YOUR_ADMIN_EMAIL';
 
 
 -- Update WideSpectrum rows to match their actual profile info

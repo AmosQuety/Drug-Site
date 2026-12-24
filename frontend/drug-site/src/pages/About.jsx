@@ -1,4 +1,5 @@
 import React from 'react';
+import { SUPPORT_EMAIL } from '../config';
 import { Pill, Activity, ShieldCheck, Mail, MapPin, Phone } from 'lucide-react';
 
 export const About = () => {
@@ -54,10 +55,12 @@ export const About = () => {
         <div className="max-w-4xl mx-auto text-center">
            <h2 className="text-3xl font-bold mb-8">Get in Touch</h2>
            <div className="flex flex-col md:flex-row items-center justify-center gap-6">
-              <a href="mailto:support@pharmasearch.gmail.com" className="flex items-center gap-3 bg-slate-800 px-6 py-4 rounded-2xl hover:bg-slate-700 transition">
-                 <Mail className="w-5 h-5 text-blue-400" />
-                 <span className="font-bold">support@pharmasearch.gmail.com</span>
-              </a>
+              {SUPPORT_EMAIL && (
+                <a href={`mailto:${SUPPORT_EMAIL}`} className="flex items-center gap-3 bg-slate-800 px-6 py-4 rounded-2xl hover:bg-slate-700 transition">
+                   <Mail className="w-5 h-5 text-blue-400" />
+                   <span className="font-bold">{SUPPORT_EMAIL}</span>
+                </a>
+              )}
               <div className="flex items-center gap-3 bg-slate-800 px-6 py-4 rounded-2xl">
                  <Phone className="w-5 h-5 text-green-400" />
                  <span className="font-bold">+256 700 000 000</span>
