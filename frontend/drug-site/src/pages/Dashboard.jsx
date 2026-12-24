@@ -1,9 +1,10 @@
-import { Activity, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import axios from '../lib/axios';
-import { useAuth } from '../components/context/AuthContext';
-import { Plus, Trash2, Edit2, LogOut, Package, MapPin, Phone, MessageSquare, X, ShieldAlert, CheckCircle, Search, Store, Building2, User, Lock } from 'lucide-react';
+import { useAuth } from '../components/context/authContextValue';
+import { Activity, Plus, Trash2, Edit2, LogOut, Package, MapPin, Phone, X, ShieldAlert, Store, Building2, User, Lock, Menu, Search } from 'lucide-react';
+import { AVAILABILITY_OPTIONS, availabilityClasses, errorMessage, expiryStatus, formatDate, formatPrice, todayInKampala } from '../lib/format';
 import { supabase } from '../lib/supabase';
-import { toast, Toaster } from 'react-hot-toast';
+import { toast } from 'react-hot-toast';
 import { API_URL } from '../config';
 
 export const Dashboard = () => {
@@ -18,19 +19,30 @@ export const Dashboard = () => {
   const [profileData, setProfileData] = useState({ business_name: '', city: '', phone_number: '' });
   const [newPassword, setNewPassword] = useState('');
   
-  const { user, logout } = useAuth();
-  const status = user?.user_metadata?.status || 'approved'; 
-  const isPending = status === 'pending';
-  
-  // Form data restricted to the 5 requested fields
-  const [formData, setFormData] = useState({
+  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+  const [filter, setFilter] = useState('');
+
+  const { user, status, logout } = useAuth();
+  const isApproved = status === 'approved';
+  const isRejected = status === 'rejected';
+  const isPending = !isApproved && !isRejected;
+
+  const emptyForm = {
     brand_name: '',
     generic_name: '',
     strength: '',
     dosage_form: '',
     expiry_date: '',
-    price: '' // Added price field
-  });
+    price: '',
+    availability: 'In stock',
+  };
+  const [formData, setFormData] = useState(emptyForm);
+
+  const expiredCount = myDrugs.filter((d) => expiryStatus(d.expiry_date) === 'expired').length;
+  const needle = filter.trim().toLowerCase();
+  const visibleDrugs = needle
+    ? myDrugs.filter((d) => `${d.brand_name} ${d.generic_name}`.toLowerCase().includes(needle))
+    : myDrugs;
 
   const fetchMyDrugs = async () => {
     try {
@@ -65,17 +77,9 @@ export const Dashboard = () => {
   const handleSubmit = async (e) => {
     e.preventDefault();
     const { data: { session } } = await supabase.auth.getSession();
-    
-    // Auto-fill required backend fields from user profile
-    const submissionData = {
-      ...formData,
-      wholesaler_name: user?.user_metadata?.business_name || 'Your Business',
-      city: user?.user_metadata?.city || 'Unknown',
-      contact_method: user?.user_metadata?.phone_number || 'Contact Supplier', // Fallback if no phone
-      manufacturer: 'N/A', // Auto-fill as it's removed from modal
-      category: 'General',    // Auto-fill
-      batch_number: 'N/A'     // Auto-fill
-    };
+
+    // Business name, city and phone are added by the server from your profile.
+    const submissionData = { ...formData, price: formData.price === '' ? null : formData.price };
 
     try {
       if (editingDrug) {
@@ -95,7 +99,23 @@ export const Dashboard = () => {
       resetForm();
       fetchMyDrugs();
     } catch (err) {
-      toast.error(err.message);
+      toast.error(errorMessage(err));
+    }
+  };
+
+  // Quick stock update straight from the table.
+  const updateAvailability = async (drug, availability) => {
+    const previous = myDrugs;
+    setMyDrugs(myDrugs.map((d) => (d.id === drug.id ? { ...d, availability } : d)));
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      await axios.patch(`${API_URL}/api/drugs/${drug.id}`, { availability }, {
+        headers: { Authorization: `Bearer ${session?.access_token}` }
+      });
+      toast.success(`${drug.brand_name}: ${availability}`);
+    } catch (err) {
+      setMyDrugs(previous);
+      toast.error(errorMessage(err));
     }
   };
 
@@ -110,7 +130,7 @@ export const Dashboard = () => {
       toast.success('Listing deleted');
       fetchMyDrugs();
     } catch (err) {
-      toast.error(err.message);
+      toast.error(errorMessage(err));
     }
   };
 
@@ -122,21 +142,14 @@ export const Dashboard = () => {
       strength: drug.strength,
       dosage_form: drug.dosage_form,
       expiry_date: drug.expiry_date || '',
-      price: drug.price || ''
+      price: drug.price ?? '',
+      availability: drug.availability || 'In stock'
     });
     setShowAddModal(true);
   };
 
   const resetForm = () => {
-    setFormData({
-      brand_name: '',
-      generic_name: '',
-      strength: '',
-      dosage_form: '',
-      expiry_date: '',
-      price: ''
-    });
-    setEditingDrug(null);
+    setFormData(emptyForm);
     setEditingDrug(null);
   };
 
@@ -149,21 +162,20 @@ export const Dashboard = () => {
       });
       if (error) throw error;
 
-      // 2. Sync changes to all Drug listings
-      const { data: { session } } = await supabase.auth.getSession();
-      await axios.patch(`${API_URL}/api/wholesaler/sync`, {
-        wholesaler_name: profileData.business_name,
-        city: profileData.city,
-        contact_method: profileData.phone_number
-      }, {
-        headers: { Authorization: `Bearer ${session?.access_token}` }
-      });
-
-      toast.success('Profile updated & inventory synced!');
+      // 2. Copy the new details onto every listing (approved suppliers only)
+      if (isApproved) {
+        const { data: { session } } = await supabase.auth.getSession();
+        await axios.patch(`${API_URL}/api/wholesaler/sync`, {}, {
+          headers: { Authorization: `Bearer ${session?.access_token}` }
+        });
+        toast.success('Profile updated & inventory synced!');
+      } else {
+        toast.success('Profile updated');
+      }
       setShowProfileModal(false);
       window.location.reload(); // Reload to reflect changes in UI context
     } catch (error) {
-      toast.error(error.message);
+      toast.error(errorMessage(error, error.message));
     }
   };
 
@@ -181,11 +193,17 @@ export const Dashboard = () => {
   };
 
   return (
-    <div className="flex h-screen bg-slate-50 overflow-hidden">
-      <Toaster position="top-center" />
-      
-      {/* SIDEBAR */}
-      <aside className="w-72 bg-white border-r border-slate-200 flex flex-col relative z-20">
+    <div className="flex h-screen bg-slate-50 overflow-hidden relative">
+      {/* MOBILE OVERLAY */}
+      {isSidebarOpen && (
+        <div
+          className="fixed inset-0 bg-slate-900/40 backdrop-blur-sm z-30 lg:hidden"
+          onClick={() => setIsSidebarOpen(false)}
+        />
+      )}
+
+      {/* SIDEBAR: slides in on phones, always shown on large screens */}
+      <aside className={`fixed lg:static inset-y-0 left-0 w-72 bg-white border-r border-slate-200 flex flex-col z-40 transition-transform duration-300 ease-in-out ${isSidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'}`}>
         <div className="p-8 border-b border-slate-100">
            <div className="flex items-center gap-2 mb-1">
              <div className="bg-blue-600 p-1.5 rounded-lg">
@@ -195,6 +213,9 @@ export const Dashboard = () => {
            </div>
            <div className="flex items-center justify-between">
              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest ml-1">Supplier Portal</span>
+             <button onClick={() => setIsSidebarOpen(false)} aria-label="Close menu" className="lg:hidden p-1 rounded text-slate-400 hover:text-slate-600">
+               <X className="w-4 h-4" />
+             </button>
            </div>
         </div>
 
@@ -253,7 +274,18 @@ export const Dashboard = () => {
                  <span className="text-xs font-bold text-amber-700 uppercase">Status: Pending</span>
                </div>
                <p className="text-[11px] text-amber-600/80 leading-relaxed font-medium">
-                 Your account is under review. You can manage inventory but it won't be public yet.
+                 Your account is under review. You can add medicines once an admin approves your business.
+               </p>
+             </div>
+           )}
+           {isRejected && (
+             <div className="bg-red-50 border border-red-100 p-4 rounded-2xl">
+               <div className="flex items-center gap-2 mb-2">
+                 <ShieldAlert className="w-4 h-4 text-red-600" />
+                 <span className="text-xs font-bold text-red-700 uppercase">Status: Not approved</span>
+               </div>
+               <p className="text-[11px] text-red-600/80 leading-relaxed font-medium">
+                 Your listings are hidden from search. Contact the PharmaSearch team if you think this is a mistake.
                </p>
              </div>
            )}
@@ -276,101 +308,159 @@ export const Dashboard = () => {
       </aside>
 
       {/* MAIN CONTENT */}
-      <main className="flex-1 overflow-y-auto p-8 lg:p-12 relative w-full">
+      <main className="flex-1 overflow-y-auto p-4 sm:p-8 lg:p-12 relative w-full">
          <div className="max-w-5xl mx-auto">
             {/* Header */}
-            <div className="flex flex-col sm:flex-row justify-between items-end gap-4 mb-8">
-               <div>
-                  <h1 className="text-3xl font-extrabold text-slate-900 tracking-tight mb-2">Inventory Management</h1>
-                  <p className="text-slate-500 font-medium">Manage your {myDrugs.length} active medicine listings.</p>
+            <div className="flex flex-col sm:flex-row justify-between sm:items-end gap-4 mb-6">
+               <div className="flex items-center gap-4">
+                  <button
+                    onClick={() => setIsSidebarOpen(true)}
+                    aria-label="Open menu"
+                    className="lg:hidden p-2 rounded-xl bg-white border border-slate-200 text-slate-600 shadow-sm"
+                  >
+                    <Menu className="w-6 h-6" />
+                  </button>
+                  <div>
+                    <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight mb-1 sm:mb-2">Inventory Management</h1>
+                    <p className="text-slate-500 font-medium text-sm sm:text-base">
+                      {myDrugs.length} listing{myDrugs.length === 1 ? '' : 's'}
+                      {expiredCount > 0 && <span className="text-red-600 font-bold"> • {expiredCount} expired and hidden from search</span>}
+                    </p>
+                  </div>
                </div>
                <button 
-                 disabled={isPending}
+                 disabled={!isApproved}
                  onClick={() => { resetForm(); setShowAddModal(true); }}
-                 className={`px-6 py-3 rounded-xl flex items-center gap-2 shadow-lg shadow-blue-200 transition font-bold text-sm ${
-                   isPending ? 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none' : 'bg-blue-600 text-white hover:bg-blue-700 hover:shadow-blue-300 transform hover:-translate-y-0.5'
+                 className={`px-6 py-3 rounded-xl flex items-center justify-center gap-2 shadow-lg shadow-blue-200 transition font-bold text-sm ${
+                   !isApproved ? 'bg-slate-200 text-slate-400 cursor-not-allowed shadow-none' : 'bg-blue-600 text-white hover:bg-blue-700 hover:shadow-blue-300 transform hover:-translate-y-0.5'
                  }`}
                >
                  <Plus className="w-5 h-5" /> Add New
                </button>
             </div>
 
-            {/* Table */}
+            {myDrugs.length > 5 && (
+              <div className="relative mb-4">
+                <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
+                <input
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  placeholder="Filter your listings"
+                  aria-label="Filter your listings"
+                  className="w-full p-3 pl-11 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 bg-white text-sm"
+                />
+              </div>
+            )}
+
             {loading ? (
               <div className="flex justify-center py-20">
                 <div className="w-10 h-10 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
               </div>
-            ) : myDrugs.length > 0 ? (
+            ) : visibleDrugs.length > 0 ? (
                <div className="bg-white rounded-[24px] shadow-sm border border-slate-200 overflow-hidden ring-1 ring-slate-100">
+                  {/* Phones: one card per listing */}
+                  <ul className="md:hidden divide-y divide-slate-100">
+                    {visibleDrugs.map((drug) => {
+                      const exp = expiryStatus(drug.expiry_date);
+                      return (
+                        <li key={drug.id} className="p-4">
+                          <div className="flex justify-between gap-3">
+                            <div className="min-w-0">
+                              <p className="font-bold text-slate-900 break-words">{drug.brand_name}</p>
+                              <p className="text-sm text-slate-500 break-words">{drug.generic_name} • {drug.strength} • {drug.dosage_form}</p>
+                              <p className="text-sm font-bold text-slate-800 mt-1">{formatPrice(drug.price) || 'No price'}</p>
+                              <p className={`text-xs font-bold mt-1 ${exp === 'expired' ? 'text-red-600' : exp === 'soon' ? 'text-amber-700' : 'text-slate-500'}`}>
+                                Expires {formatDate(drug.expiry_date)}{exp === 'expired' ? ' (expired, hidden from search)' : ''}
+                              </p>
+                            </div>
+                            <div className="flex flex-col gap-2 shrink-0">
+                              <button onClick={() => startEdit(drug)} aria-label={`Edit ${drug.brand_name}`} className="p-2 rounded-lg bg-slate-100 text-slate-500"><Edit2 className="w-4 h-4" /></button>
+                              <button onClick={() => handleDelete(drug.id)} aria-label={`Delete ${drug.brand_name}`} className="p-2 rounded-lg bg-slate-100 text-slate-500"><Trash2 className="w-4 h-4" /></button>
+                            </div>
+                          </div>
+                          <select
+                            value={drug.availability || 'In stock'}
+                            disabled={!isApproved}
+                            onChange={(e) => updateAvailability(drug, e.target.value)}
+                            aria-label={`Stock level for ${drug.brand_name}`}
+                            className={`mt-3 w-full px-3 py-2 rounded-xl text-sm font-bold border-0 ${availabilityClasses(drug.availability)}`}
+                          >
+                            {AVAILABILITY_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
+                          </select>
+                        </li>
+                      );
+                    })}
+                  </ul>
+
+                  {/* Larger screens: table */}
+                  <div className="hidden md:block overflow-x-auto">
                   <table className="w-full text-left">
                      <thead>
                         <tr className="bg-slate-50 border-b border-slate-200">
-                           <th className="px-6 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest w-1/4">Brand Name</th>
-                           <th className="px-6 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest w-1/4">Generic Name</th>
-                           <th className="px-6 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest w-1/6">Strength</th>
-                           <th className="px-6 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest w-1/6">Dosage Form</th>
-                           <th className="px-6 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest w-1/6">Price</th>
-                           <th className="px-6 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest w-1/6">Expiry Date</th>
-                           <th className="px-6 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest text-right">Actions</th>
+                           <th className="px-5 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest">Brand Name</th>
+                           <th className="px-5 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest">Generic Name</th>
+                           <th className="px-5 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest">Strength</th>
+                           <th className="px-5 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest">Form</th>
+                           <th className="px-5 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest">Price</th>
+                           <th className="px-5 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest">Expiry</th>
+                           <th className="px-5 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest">Stock</th>
+                           <th className="px-5 py-4 text-[11px] font-bold text-slate-500 uppercase tracking-widest text-right">Actions</th>
                         </tr>
                      </thead>
                      <tbody className="divide-y divide-slate-100">
-                        {myDrugs.map((drug) => (
+                        {visibleDrugs.map((drug) => {
+                           const exp = expiryStatus(drug.expiry_date);
+                           return (
                            <tr key={drug.id} className="hover:bg-blue-50/30 transition group">
-                              <td className="px-6 py-4">
-                                 <div className="font-bold text-slate-900 text-sm">{drug.brand_name}</div>
+                              <td className="px-5 py-4 font-bold text-slate-900 text-sm">{drug.brand_name}</td>
+                              <td className="px-5 py-4 font-medium text-slate-600 text-sm">{drug.generic_name}</td>
+                              <td className="px-5 py-4">
+                                 <span className="inline-flex px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-xs font-bold">{drug.strength || '—'}</span>
                               </td>
-                              <td className="px-6 py-4">
-                                 <div className="font-medium text-slate-600 text-sm">{drug.generic_name}</div>
+                              <td className="px-5 py-4 font-medium text-slate-600 text-sm">{drug.dosage_form || '—'}</td>
+                              <td className="px-5 py-4 font-bold text-slate-900 text-sm whitespace-nowrap">{formatPrice(drug.price) || '—'}</td>
+                              <td className={`px-5 py-4 text-sm font-bold whitespace-nowrap ${exp === 'expired' ? 'text-red-500' : exp === 'soon' ? 'text-amber-700' : 'text-slate-700'}`} title={exp === 'expired' ? 'Expired: hidden from search' : undefined}>
+                                 {formatDate(drug.expiry_date)}
                               </td>
-                              <td className="px-6 py-4">
-                                 <span className="inline-flex px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-xs font-bold">
-                                    {drug.strength || '—'}
-                                 </span>
+                              <td className="px-5 py-4">
+                                 <select
+                                   value={drug.availability || 'In stock'}
+                                   disabled={!isApproved}
+                                   onChange={(e) => updateAvailability(drug, e.target.value)}
+                                   aria-label={`Stock level for ${drug.brand_name}`}
+                                   className={`px-2 py-1.5 rounded-lg text-xs font-bold border-0 ${availabilityClasses(drug.availability)}`}
+                                 >
+                                   {AVAILABILITY_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
+                                 </select>
                               </td>
-                              <td className="px-6 py-4">
-                                 <div className="font-medium text-slate-600 text-sm">{drug.dosage_form || '—'}</div>
-                              </td>
-                              <td className="px-6 py-4">
-                                 <div className="font-bold text-slate-900 text-sm">
-                                    {drug.price ? `UGX ${Number(drug.price).toLocaleString()}` : '—'}
-                                 </div>
-                              </td>
-                              <td className="px-6 py-4">
-                                 <div className={`text-sm font-bold ${
-                                    drug.expiry_date && new Date(drug.expiry_date) < new Date() ? 'text-red-500' : 'text-slate-700'
-                                 }`}>
-                                    {drug.expiry_date ? new Date(drug.expiry_date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : '—'}
-                                 </div>
-                              </td>
-                              <td className="px-6 py-4 text-right">
+                              <td className="px-5 py-4 text-right">
                                  <div className="flex items-center justify-end gap-2">
-                                    <button 
-                                       onClick={() => startEdit(drug)}
-                                       className="p-2 rounded-lg bg-slate-100 text-slate-500 hover:bg-blue-100 hover:text-blue-600 transition"
-                                    >
+                                    <button onClick={() => startEdit(drug)} aria-label={`Edit ${drug.brand_name}`} className="p-2 rounded-lg bg-slate-100 text-slate-500 hover:bg-blue-100 hover:text-blue-600 transition">
                                        <Edit2 className="w-4 h-4" />
                                     </button>
-                                    <button 
-                                       onClick={() => handleDelete(drug.id)}
-                                       className="p-2 rounded-lg bg-slate-100 text-slate-500 hover:bg-red-100 hover:text-red-600 transition"
-                                    >
+                                    <button onClick={() => handleDelete(drug.id)} aria-label={`Delete ${drug.brand_name}`} className="p-2 rounded-lg bg-slate-100 text-slate-500 hover:bg-red-100 hover:text-red-600 transition">
                                        <Trash2 className="w-4 h-4" />
                                     </button>
                                  </div>
                               </td>
                            </tr>
-                        ))}
+                           );
+                        })}
                      </tbody>
                   </table>
+                  </div>
                </div>
+            ) : myDrugs.length > 0 ? (
+               <p className="text-center py-12 text-slate-500">No listings match "{filter}".</p>
             ) : (
-               <div className="text-center py-24 bg-white rounded-[32px] border-2 border-dashed border-slate-200">
+               <div className="text-center py-24 px-6 bg-white rounded-[32px] border-2 border-dashed border-slate-200">
                   <div className="bg-slate-50 w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-6">
                      <Package className="text-slate-300 w-10 h-10" />
                   </div>
                   <h3 className="text-xl font-bold text-slate-800">Your inventory is empty</h3>
-                  <p className="text-slate-500 mt-2 font-medium">Add your first medicine listing to get started.</p>
+                  <p className="text-slate-500 mt-2 font-medium">
+                    {isApproved ? 'Add your first medicine listing to get started.' : 'You can add medicines once your business is approved.'}
+                  </p>
                </div>
             )}
          </div>
@@ -379,7 +469,7 @@ export const Dashboard = () => {
       {/* SIMPLIFIED MODAL (5 Fields) */}
       {showAddModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-           <div className="bg-white p-8 rounded-[32px] w-full max-w-md shadow-2xl relative animate-in fade-in zoom-in duration-200">
+           <div className="bg-white p-6 sm:p-8 rounded-[32px] w-full max-w-md shadow-2xl relative max-h-[90vh] overflow-y-auto">
               <button 
                 onClick={() => { setShowAddModal(false); setEditingDrug(null); }}
                 className="absolute right-6 top-6 p-2 rounded-full hover:bg-slate-100 text-slate-400 transition"
@@ -431,16 +521,26 @@ export const Dashboard = () => {
                     <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider ml-1">Price (UGX)</label>
                     <input 
                        name="price" value={formData.price} onChange={handleInputChange}
-                       type="number" placeholder="e.g. 5000"
+                       type="number" min="0" step="any" inputMode="numeric" placeholder="e.g. 5000"
                        className="w-full p-3.5 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50/50 text-sm font-semibold text-slate-800 placeholder:font-medium"
                     />
+                 </div>
+
+                 <div className="space-y-1.5">
+                    <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider ml-1">Stock Level</label>
+                    <select
+                       name="availability" value={formData.availability} onChange={handleInputChange}
+                       className="w-full p-3.5 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50/50 text-sm font-semibold text-slate-800"
+                    >
+                       {AVAILABILITY_OPTIONS.map((o) => <option key={o} value={o}>{o}</option>)}
+                    </select>
                  </div>
 
                  <div className="space-y-1.5">
                     <label className="text-[10px] font-bold text-slate-400 uppercase tracking-wider ml-1">Expiry Date</label>
                     <input 
                        name="expiry_date" value={formData.expiry_date} onChange={handleInputChange}
-                       type="date" required
+                       type="date" required min={todayInKampala()}
                        className="w-full p-3.5 border border-slate-200 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50/50 text-sm font-semibold text-slate-800"
                     />
                  </div>
@@ -461,7 +561,7 @@ export const Dashboard = () => {
       {/* EDIT PROFILE MODAL */}
       {showProfileModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-           <div className="bg-white p-8 rounded-[32px] w-full max-w-md shadow-2xl relative animate-in fade-in zoom-in duration-200">
+           <div className="bg-white p-6 sm:p-8 rounded-[32px] w-full max-w-md shadow-2xl relative max-h-[90vh] overflow-y-auto">
               <button 
                 onClick={() => setShowProfileModal(false)}
                 className="absolute right-6 top-6 p-2 rounded-full hover:bg-slate-100 text-slate-400 transition"
@@ -512,7 +612,7 @@ export const Dashboard = () => {
       {/* CHANGE PASSWORD MODAL */}
       {showPasswordModal && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 z-50">
-           <div className="bg-white p-8 rounded-[32px] w-full max-w-md shadow-2xl relative animate-in fade-in zoom-in duration-200">
+           <div className="bg-white p-6 sm:p-8 rounded-[32px] w-full max-w-md shadow-2xl relative max-h-[90vh] overflow-y-auto">
               <button 
                 onClick={() => setShowPasswordModal(false)}
                 className="absolute right-6 top-6 p-2 rounded-full hover:bg-slate-100 text-slate-400 transition"
